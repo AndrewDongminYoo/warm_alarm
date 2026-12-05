@@ -151,7 +151,7 @@ void main() {
         ('MaterialIcons', 'MaterialIcons-Regular.otf'),
       ]) {
         final loader = FontLoader(family)
-          ..addFont(Future.value(ByteData.sublistView(File('$fontDirectory/$filename').readAsBytesSync())));
+          ..addFont(Future.syncValue(ByteData.sublistView(File('$fontDirectory/$filename').readAsBytesSync())));
         await loader.load();
       }
       tester.view.devicePixelRatio = 1;
