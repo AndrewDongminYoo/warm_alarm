@@ -63,9 +63,11 @@ enum WarmAlarmSoundRenderer {
         }
 
         private let state: Mutex<State>
+        private let drainedStatus: AVAudioConverterInputStatus
 
-        init(_ buffer: sending AVAudioPCMBuffer) {
+        init(_ buffer: sending AVAudioPCMBuffer, drainedStatus: AVAudioConverterInputStatus = .endOfStream) {
             state = Mutex(State(buffer: buffer))
+            self.drainedStatus = drainedStatus
         }
 
         func next(_ count: AVAudioPacketCount, status: UnsafeMutablePointer<AVAudioConverterInputStatus>) -> AVAudioBuffer? {
@@ -74,7 +76,7 @@ enum WarmAlarmSoundRenderer {
                 guard remaining > 0,
                       let chunk = AVAudioPCMBuffer(pcmFormat: state.buffer.format, frameCapacity: min(4_096, min(count, remaining)))
                 else {
-                    status.pointee = .endOfStream
+                    status.pointee = drainedStatus
                     return nil
                 }
                 chunk.frameLength = chunk.frameCapacity
@@ -97,20 +99,8 @@ enum WarmAlarmSoundRenderer {
     ) throws {
         let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
         let voice = try decode(primary, format: format, maximumBufferBytes: maximumBufferBytes)
-        let retainedBytes = Double(voice.frameCapacity) * Double(format.channelCount) * Double(MemoryLayout<Float>.size)
-        let tone = try background.map {
-            try decode($0, format: format, maximumBufferBytes: maximumBufferBytes, retainedBytes: retainedBytes)
-        }
-        if let tone {
-            let voiceFrames = Int(voice.frameLength)
-            let toneFrames = Int(tone.frameLength)
-            for channel in 0..<Int(format.channelCount) {
-                let destination = voice.floatChannelData![channel]
-                let source = tone.floatChannelData![channel]
-                for frame in 0..<voiceFrames {
-                    destination[frame] = 0.5 * destination[frame] + 0.5 * source[frame % toneFrames]
-                }
-            }
+        if let background {
+            try mixRepeating(background, into: voice)
         }
 
         let settings: [String: Any] = [
@@ -127,15 +117,88 @@ enum WarmAlarmSoundRenderer {
         try file.write(from: voice)
     }
 
+    /// Mixes the background into the whole voice, from the start again each time the background ends.
+    ///
+    /// The background is read in small chunks, so its length does not change the memory that the mix needs.
+    private static func mixRepeating(_ url: URL, into voice: AVAudioPCMBuffer) throws {
+        let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let sourceFormat = file.processingFormat
+        guard file.length > 0 else {
+            throw NSError(domain: "WarmAlarmSoundRenderer", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "The alarm sound has no readable audio frames."
+            ])
+        }
+        guard let converter = AVAudioConverter(from: sourceFormat, to: voice.format),
+              let converted = AVAudioPCMBuffer(pcmFormat: voice.format, frameCapacity: 8_192)
+        else {
+            throw NSError(domain: "WarmAlarmSoundRenderer", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "The alarm sound cannot be converted to PCM audio."
+            ])
+        }
+        converter.primeMethod = .none
+        let voiceFrames = Int(voice.frameLength)
+        var mixedFrames = 0
+        while mixedFrames < voiceFrames {
+            let passStart = mixedFrames
+            var sourceFrames = 0
+            var reachedEnd = false
+            file.framePosition = 0
+            converter.reset()
+            while !reachedEnd, mixedFrames < voiceFrames {
+                // Only the converter input uses this buffer after the read.
+                nonisolated(unsafe) let input = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: 4_096)!
+                if file.framePosition < file.length {
+                    try file.read(into: input, frameCount: input.frameCapacity)
+                }
+                sourceFrames += Int(input.frameLength)
+                reachedEnd = input.frameLength == 0
+                let provider = ConverterInput(input, drainedStatus: reachedEnd ? .endOfStream : .noDataNow)
+                var status: AVAudioConverterOutputStatus
+                repeat {
+                    var conversionError: NSError?
+                    status = converter.convert(to: converted, error: &conversionError) { count, status in
+                        provider.next(count, status: status)
+                    }
+                    guard status != .error else {
+                        throw conversionError ?? noConvertedAudioError()
+                    }
+                    var frames = min(Int(converted.frameLength), voiceFrames - mixedFrames)
+                    if reachedEnd {
+                        // The final flush can produce frames past the end of the background.
+                        let passFrames = Int(ceil(Double(sourceFrames) * voice.format.sampleRate / sourceFormat.sampleRate))
+                        frames = max(0, min(frames, passStart + passFrames - mixedFrames))
+                    }
+                    for channel in 0..<Int(voice.format.channelCount) {
+                        let destination = voice.floatChannelData![channel].advanced(by: mixedFrames)
+                        let source = converted.floatChannelData![channel]
+                        for frame in 0..<frames {
+                            destination[frame] = 0.5 * destination[frame] + 0.5 * source[frame]
+                        }
+                    }
+                    mixedFrames += frames
+                } while status == .haveData && mixedFrames < voiceFrames
+            }
+            guard mixedFrames > passStart else {
+                throw noConvertedAudioError()
+            }
+        }
+    }
+
+    private static func noConvertedAudioError() -> NSError {
+        NSError(domain: "WarmAlarmSoundRenderer", code: 3, userInfo: [
+            NSLocalizedDescriptionKey: "The alarm sound conversion produced no audio."
+        ])
+    }
+
     private static func decode(
-        _ url: URL, format: AVAudioFormat, maximumBufferBytes: Int, retainedBytes: Double = 0
+        _ url: URL, format: AVAudioFormat, maximumBufferBytes: Int
     ) throws -> AVAudioPCMBuffer {
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         let sourceFormat = file.processingFormat
         let convertedCapacity = ceil(Double(file.length) * format.sampleRate / sourceFormat.sampleRate) + 1_024
         let inputSamples = (Double(file.length) + 8_192) * Double(sourceFormat.channelCount)
         let outputSamples = convertedCapacity * Double(format.channelCount)
-        let requiredBytes = retainedBytes + (inputSamples + outputSamples) * Double(MemoryLayout<Float>.size)
+        let requiredBytes = (inputSamples + outputSamples) * Double(MemoryLayout<Float>.size)
         guard requiredBytes.isFinite, requiredBytes <= Double(maximumBufferBytes) else {
             throw NSError(domain: "WarmAlarmSoundRenderer", code: 4, userInfo: [
                 NSLocalizedDescriptionKey: "The alarm sound exceeds the audio preparation memory limit."
@@ -178,9 +241,7 @@ enum WarmAlarmSoundRenderer {
             provider.next(count, status: status)
         }
         guard result != .error, output.frameLength > 0 else {
-            throw conversionError ?? NSError(domain: "WarmAlarmSoundRenderer", code: 3, userInfo: [
-                NSLocalizedDescriptionKey: "The alarm sound conversion produced no audio."
-            ])
+            throw conversionError ?? noConvertedAudioError()
         }
         output.frameLength = min(output.frameLength, AVAudioFrameCount(frames))
         return output

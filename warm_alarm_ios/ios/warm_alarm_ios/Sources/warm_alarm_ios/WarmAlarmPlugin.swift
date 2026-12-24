@@ -2814,7 +2814,7 @@ public class WarmAlarmPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCycleDele
         do {
             let background = try backgroundAssetPath.map { asset in
                 guard let url = delegate.flutterAssetURL(for: asset) else {
-                    throw NSError(domain: "WarmAlarmSoundRenderer", code: 4, userInfo: [
+                    throw NSError(domain: "WarmAlarmSoundRenderer", code: 5, userInfo: [
                         NSLocalizedDescriptionKey: "The requested alarm sound asset does not exist."
                     ])
                 }
@@ -2916,7 +2916,7 @@ public class WarmAlarmPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCycleDele
                     let source: URL?
                     if let path = storedSchedule.systemSoundFilePath {
                         guard !path.isEmpty else {
-                            throw NSError(domain: "WarmAlarmSoundRenderer", code: 4, userInfo: [
+                            throw NSError(domain: "WarmAlarmSoundRenderer", code: 6, userInfo: [
                                 NSLocalizedDescriptionKey: "The requested system sound path is empty."
                             ])
                         }
@@ -2925,7 +2925,7 @@ public class WarmAlarmPlugin: NSObject, FlutterPlugin, FlutterSceneLifeCycleDele
                         source = URL(fileURLWithPath: path)
                     } else if let asset = plan.soundAssetPath, !asset.isEmpty {
                         guard let url = self.delegate.flutterAssetURL(for: asset) else {
-                            throw NSError(domain: "WarmAlarmSoundRenderer", code: 4, userInfo: [
+                            throw NSError(domain: "WarmAlarmSoundRenderer", code: 5, userInfo: [
                                 NSLocalizedDescriptionKey: "The requested alarm sound asset does not exist."
                             ])
                         }
