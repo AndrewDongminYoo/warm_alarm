@@ -71,15 +71,50 @@ final class WarmAlarmSoundRendererTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
     }
 
-    func testRenderIncludesRetainedVoiceWhenCheckingBackgroundMemory() throws {
+    func testRenderMixesBackgroundThatIsLongerThanTheMemoryBudget() throws {
         let voice = try fixture("voice.caf", samples: [Float](repeating: 0.4, count: 8_000), sampleRate: 8_000)
-        let tone = try fixture("tone.caf", samples: [Float](repeating: 0.2, count: 8_000), sampleRate: 8_000)
-        let output = directory.appendingPathComponent("oversized-mix.caf")
+        let tone = try fixture("tone.caf", samples: [Float](repeating: 0.2, count: 44_100 * 30))
+        let output = directory.appendingPathComponent("long-background.caf")
 
-        XCTAssertThrowsError(try WarmAlarmSoundRenderer.render(
+        try WarmAlarmSoundRenderer.render(
             primary: voice, background: tone, to: output, maximumBufferBytes: 600 * 1_024
-        )) { error in
-            XCTAssertEqual((error as NSError).code, 4)
+        )
+
+        let decoded = try read(output)
+        XCTAssertEqual(decoded.frameLength, 44_100)
+        XCTAssertEqual(decoded.floatChannelData![0][22_050], 0.3, accuracy: 0.001)
+    }
+
+    func testRenderKeepsAResampledBackgroundContinuousAndRepeatsItFromItsStart() throws {
+        let toneRate = 48_000.0
+        let tone = try fixture("tone.caf", samples: (0..<Int(toneRate * 1.5)).map {
+            Float(0.5 * sin(Double($0) * 100 * 2 * .pi / toneRate))
+        }, sampleRate: toneRate)
+        let voice = try fixture("voice.caf", samples: [Float](repeating: 0, count: 44_100 * 4))
+        let convertedTone = directory.appendingPathComponent("converted-tone.caf")
+        let output = directory.appendingPathComponent("resampled.caf")
+
+        try WarmAlarmSoundRenderer.render(primary: tone, background: nil, to: convertedTone)
+        try WarmAlarmSoundRenderer.render(primary: voice, background: tone, to: output)
+
+        let expected = try read(convertedTone)
+        let decoded = try read(output)
+        XCTAssertEqual(expected.frameLength, 66_150)
+        XCTAssertEqual(decoded.frameLength, 44_100 * 4)
+        let largestDifference = (0..<Int(decoded.frameLength)).map { frame in
+            let source = expected.floatChannelData![1][frame % Int(expected.frameLength)]
+            return abs(decoded.floatChannelData![1][frame] - 0.5 * source)
+        }.max()!
+        XCTAssertLessThan(largestDifference, 0.001)
+    }
+
+    func testRenderRejectsAnEmptyBackground() throws {
+        let voice = try fixture("voice.caf", samples: [Float](repeating: 0.4, count: 44_100))
+        let tone = try fixture("tone.caf", samples: [])
+        let output = directory.appendingPathComponent("empty-background.caf")
+
+        XCTAssertThrowsError(try WarmAlarmSoundRenderer.render(primary: voice, background: tone, to: output)) { error in
+            XCTAssertEqual((error as NSError).code, 1)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
     }
