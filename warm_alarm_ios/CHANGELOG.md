@@ -1,3 +1,8 @@
+# 0.1.16
+
+- Mix a background sound of any length into an AlarmKit voice sound. `prepareSystemSound` decoded the whole background into memory, so a three-minute background with a ten-second voice failed with "The alarm sound exceeds the audio preparation memory limit." The background is now read in small chunks, and the 128 MiB limit applies to the voice only.
+- Report a missing sound asset as `WarmAlarmSoundRenderer` code 5 and an empty system sound path as code 6. Code 4 now means the memory limit only.
+
 # 0.1.15
 
 - Honor `WarmAlarmSnooze.maxCount` in the User Notifications backend: once one occurrence has been snoozed `maxCount` times, the snoozed ring and its fallback chain use a Stop-only category, and a `maxCount` of 0 never offers Snooze. A null `maxCount` keeps Snooze on every ring.
